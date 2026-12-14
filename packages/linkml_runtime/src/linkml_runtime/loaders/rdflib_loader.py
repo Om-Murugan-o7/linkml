@@ -138,6 +138,8 @@ class RDFLibLoader(Loader):
                 else:
                     slot = schemaview.induced_slot(uri_to_slot[p].name, subject_class)
                     range_applicable_elements = schemaview.slot_applicable_range_elements(slot)
+                    range_class = schemaview.get_class(slot.range)
+                    is_any_range = range_class is not None and range_class.class_uri == "linkml:Any"
                     is_inlined = schemaview.is_inlined(slot)
                     slot_name = underscore(slot.name)
                     # An ordered multivalued slot is serialized as an rdf:List (see issue #3531);
@@ -169,13 +171,26 @@ class RDFLibLoader(Loader):
                                 schemaview,
                                 cast_literals,
                                 subject,
+                                is_any_range=is_any_range,
                             )
                             dict_obj[slot_name].append(v)
-                            if member not in processed and slot.range in schemaview.all_classes():
+                            if (
+                                member not in processed
+                                and range_class is not None
+                                and not (is_any_range and isinstance(member, URIRef))
+                            ):
                                 node_tuples_to_visit.append((member, ClassDefinitionName(slot.range)))
                         continue
                     v = self._object_to_value(
-                        o, slot, range_applicable_elements, is_inlined, namespaces, schemaview, cast_literals, subject
+                        o,
+                        slot,
+                        range_applicable_elements,
+                        is_inlined,
+                        namespaces,
+                        schemaview,
+                        cast_literals,
+                        subject,
+                        is_any_range=is_any_range,
                     )
                     if slot.multivalued:
                         if slot_name not in dict_obj:
@@ -183,11 +198,8 @@ class RDFLibLoader(Loader):
                         dict_obj[slot_name].append(v)
                     else:
                         dict_obj[slot_name] = v
-                    if o not in processed:
-                        # if o instantiates a class, add to list of nodes to be visited.
-                        # force type based on range constraint
-                        if slot.range in schemaview.all_classes():
-                            node_tuples_to_visit.append((o, ClassDefinitionName(slot.range)))
+                    if o not in processed and range_class is not None and not (is_any_range and isinstance(o, URIRef)):
+                        node_tuples_to_visit.append((o, ClassDefinitionName(slot.range)))
         if unmapped_predicates:
             logger.info(f"Unmapped predicated: {unmapped_predicates}")
         unprocessed_triples = set(graph.triples((None, None, None))) - processed_triples
@@ -245,6 +257,8 @@ class RDFLibLoader(Loader):
         schemaview: SchemaView,
         cast_literals: bool,
         subject: VALID_SUBJECT = None,
+        *,
+        is_any_range: bool,
     ) -> Any:
         """
         Convert a single RDF object node into the Python value for a slot.
@@ -257,9 +271,13 @@ class RDFLibLoader(Loader):
         :param schemaview: schema view guiding interpretation
         :param cast_literals: if True, cast unexpected literals/URIs to strings
         :param subject: the RDF subject the value belongs to, used only for diagnostics
+        :param is_any_range: whether the slot range is the unconstrained linkml:Any class
         :return: the Python value (scalar, id reference, or a Pointer to an inlined object)
         """
         slot_name = underscore(slot.name)
+        if is_any_range and isinstance(o, URIRef):
+            # Any has no identifier slot or concrete class to instantiate.
+            return namespaces.curie_for(o) or str(o)
         if isinstance(o, Literal):
             if EnumDefinition.class_name in range_applicable_elements:
                 logger.debug(f"Assuming no meaning assigned for value {o} for Enum {slot.range}")

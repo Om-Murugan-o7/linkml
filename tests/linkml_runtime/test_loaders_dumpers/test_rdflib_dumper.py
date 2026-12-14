@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from curies import Converter
@@ -76,6 +77,60 @@ GSSO = Namespace("http://purl.obolibrary.org/obo/GSSO_")
 HP = Namespace("http://purl.obolibrary.org/obo/HP_")
 SYMP = Namespace("http://purl.obolibrary.org/obo/SYMP_")
 WD = Namespace("http://www.wikidata.org/entity/")
+
+
+@pytest.mark.parametrize(
+    ("ordered", "related"),
+    [
+        (False, "<https://other.example/resource>"),
+        (True, "( ex:root <https://other.example/resource> )"),
+    ],
+)
+def test_rdflib_loads_any_iri_references(ordered: bool, related: str) -> None:
+    """IRI values in linkml:Any slots stay references, even to nodes in the graph."""
+    view = SchemaView(
+        f"""
+        id: https://example.org/any
+        name: anyschema
+        prefixes:
+          ex: https://example.org/any/
+          linkml: https://w3id.org/linkml/
+        default_prefix: ex
+        imports:
+          - linkml:types
+        slots:
+          id:
+            identifier: true
+            range: uriorcurie
+          related:
+            range: Any
+            multivalued: true
+            list_elements_ordered: {str(ordered).lower()}
+        classes:
+          Any:
+            class_uri: linkml:Any
+          Root:
+            slots: [id, related]
+        """
+    )
+
+    class Root(BaseModel):
+        class_class_uri: ClassVar[URIRef] = URIRef("https://example.org/any/Root")
+        class_name: ClassVar[str] = "Root"
+        id: str
+        related: list[str]
+
+    graph = Graph().parse(
+        data=f"""
+        @prefix ex: <https://example.org/any/> .
+        ex:root a ex:Root ;
+          ex:related {related} .
+        """,
+        format="turtle",
+    )
+    loaded = rdflib_loader.from_rdf_graph(graph, view, Root, allow_unprocessed_triples=False)
+    expected = ["ex:root", "https://other.example/resource"] if ordered else ["https://other.example/resource"]
+    assert loaded == [Root(id="ex:root", related=expected)]
 
 
 @pytest.fixture
